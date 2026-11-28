@@ -37,6 +37,18 @@ All endpoints marked with `[PROTECTED]` require a valid access token.
 
 ## Error Responses
 
+All errors raised by the application use this exact response body:
+
+```json
+{
+  "detail": {
+    "error": "<human-readable message>"
+  }
+}
+```
+
+Validation failures (`RequestValidationError`) are caught globally and returned as a single `400` error in the same shape, with the message formatted as `"<field>, <validator message>"`.
+
 | Status Code | Error Type | Description |
 |-------------|------------|-------------|
 | 400 | BadRequestException | Invalid request data, missing parameters, or validation errors |
@@ -55,8 +67,9 @@ All endpoints marked with `[PROTECTED]` require a valid access token.
 
 ### 1. Register User
 
-**Endpoint**: `POST /auth/register`  
+**Endpoint**: `POST /api/auth/register`  
 **Auth**: None  
+**Status**: `201 Created`  
 **Description**: Register a new user account
 
 #### Request Body
@@ -70,14 +83,14 @@ All endpoints marked with `[PROTECTED]` require a valid access token.
 }
 ```
 
-##### Request Fields
+##### Request Fields (`UserRegisterSchema`)
 
 | Field | Type | Required | Description | Constraints |
 |-------|------|----------|-------------|-------------|
 | email | string | Yes | User email address | 3-30 characters |
 | password | string | Yes | User password | 8-20 characters |
-| name | string | No | User's display name | Max 20 characters |
-| native_language | string | No | User's native language | Default: "en" (English) |
+| name | string \| null | No | User's display name | Max 20 characters; default `null` |
+| native_language | string (enum) | No | User's native language | Default `"en"`; full enum at end of doc |
 
 ##### Enum Values: `native_language`
 
@@ -95,16 +108,20 @@ All 60+ supported language codes (see full enum reference at end).
 ```
 
 #### Possible Errors
-- `400` - Email already registered
-- `400` - Email or password validation error
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 400 | `{"detail": {"error": "Email already registered"}}` | Email already exists |
+| 400 | `{"detail": {"error": "<field>, <message>"}}` | Request validation failed (e.g. `email, String should have at least 3 characters`) |
 
 ---
 
 ### 2. Login User
 
-**Endpoint**: `POST /auth/login`  
+**Endpoint**: `POST /api/auth/login`  
 **Auth**: None  
-**Description**: Authenticate user and receive access/refresh tokens
+**Status**: `200 OK`  
+**Description**: Authenticate user and receive access/refresh tokens. Also sets `access_token` and `refresh_token` cookies on the response.
 
 #### Request Body
 
@@ -114,6 +131,13 @@ All 60+ supported language codes (see full enum reference at end).
   "password": "securepassword123"
 }
 ```
+
+##### Request Fields (`UserLoginSchema`)
+
+| Field | Type | Required | Constraints |
+|-------|------|----------|-------------|
+| email | string | Yes | 3-30 characters |
+| password | string | Yes | 8-20 characters |
 
 #### Response
 
@@ -129,46 +153,74 @@ All 60+ supported language codes (see full enum reference at end).
 ```
 
 #### Possible Errors
-- `400` - Invalid email or password
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 400 | `{"detail": {"error": "Invalid email or password"}}` | Unknown email or wrong password |
+| 400 | `{"detail": {"error": "<field>, <message>"}}` | Request validation failed |
 
 ---
 
 ### 3. Logout
 
-**Endpoint**: `POST /auth/logout`  
-**Auth**: [PROTECTED] Requires access token  
-**Description**: Log out user and invalidate refresh token
+**Endpoint**: `POST /api/auth/logout`  
+**Auth**: [PROTECTED] — `Authorization: Bearer <access_token>` header **or** `access_token` cookie  
+**Status**: `200 OK`  
+**Description**: Log out user and invalidate refresh token. Deletes both auth cookies on success.
 
 #### Query Parameters
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| all_devices | boolean | false | Invalidate all user sessions |
+| all_devices | boolean | `false` | Invalidate all user sessions |
 
-#### Headers
+#### Headers / Cookies
 
-| Header | Type | Required | Description |
-|--------|------|----------|-------------|
-| X-Refresh-Token | string | Conditional | Mobile clients |
-| Cookie | - | Conditional | Browser clients |
+| Source | Key | Required | Description |
+|--------|-----|----------|-------------|
+| Header | X-Refresh-Token | Conditional | Mobile clients — refresh token to invalidate |
+| Cookie | refresh_token | Conditional | Browser clients — refresh token to invalidate |
+| Header | Authorization | Conditional | `Bearer <access_token>` (mobile) |
+| Cookie | access_token | Conditional | Browser clients |
+
+At least one of `X-Refresh-Token` or the `refresh_token` cookie must be supplied.
+
+#### Response
+
+```json
+{
+  "data": null,
+  "message": "User logged out successfully"
+}
+```
 
 #### Possible Errors
-- `400` - Missing refresh token
-- `401` - Invalid authentication token
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 400 | `{"detail": {"error": "Refresh token required"}}` | No refresh token supplied |
+| 400 | `{"detail": {"error": "Missing authentication credentials"}}` | No access token supplied |
+| 400 | `{"detail": {"error": "Invalid authentication scheme"}}` | `Authorization` header is not `Bearer` |
+| 401 | `{"detail": {"error": "Access token expired"}}` | Expired access token |
+| 401 | `{"detail": {"error": "Invalid access token"}}` | Malformed access token |
+| 401 | `{"detail": {"error": "User not found"}}` | Token user no longer exists |
+| 500 | `{"detail": {"error": "Error while validating access token"}}` | Unexpected auth failure |
 
 ---
 
 ### 4. Refresh Token
 
-**Endpoint**: `POST /auth/refresh-token`  
-**Auth**: None (but requires valid refresh token)
+**Endpoint**: `POST /api/auth/refresh-token`  
+**Auth**: None — but requires a valid refresh token  
+**Status**: `200 OK`  
+**Description**: Exchange a refresh token for a new access/refresh token pair. The old refresh token is invalidated and both new cookies are set.
 
-#### Headers
+#### Headers / Cookies
 
-| Header | Type | Required | Description |
-|--------|------|----------|-------------|
-| X-Refresh-Token | string | Conditional | Mobile clients |
-| Cookie | - | Conditional | Browser clients |
+| Source | Key | Required | Description |
+|--------|-----|----------|-------------|
+| Header | X-Refresh-Token | Conditional | Mobile clients — must be `Bearer <refresh_token>` |
+| Cookie | refresh_token | Conditional | Browser clients — raw refresh token (no `Bearer` scheme) |
 
 #### Response
 
@@ -184,8 +236,15 @@ All 60+ supported language codes (see full enum reference at end).
 ```
 
 #### Possible Errors
-- `400` - Missing refresh token or invalid scheme
-- `401` - Invalid or expired refresh token
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 400 | `{"detail": {"error": "Invalid authentication scheme"}}` | `X-Refresh-Token` is not `Bearer <token>` |
+| 400 | `{"detail": {"error": "Missing authentication credentials"}}` | No refresh token supplied |
+| 401 | `{"detail": {"error": "Invalid access token"}}` | Refresh token not found in the sessions table |
+| 401 | `{"detail": {"error": "Access token expired"}}` | Expired refresh token |
+| 401 | `{"detail": {"error": "Invalid access token"}}` | Malformed refresh token |
+| 500 | `{"detail": {"error": "Error while validating access token"}}` | Unexpected failure |
 
 ---
 
@@ -241,9 +300,10 @@ All 60+ supported language codes (see full enum reference at end).
 
 ### 7. Request Password Reset
 
-**Endpoint**: `POST /auth/request-reset-password`  
+**Endpoint**: `POST /api/auth/request-reset-password`  
 **Auth**: None  
-**Description**: Request OTP for password reset
+**Status**: `200 OK`  
+**Description**: Generate an OTP for password reset (cached in Redis for 10 minutes).
 
 #### Request Body
 
@@ -253,16 +313,36 @@ All 60+ supported language codes (see full enum reference at end).
 }
 ```
 
+##### Request Fields (`UserRequestResetPasswordSchema`)
+
+| Field | Type | Required | Constraints |
+|-------|------|----------|-------------|
+| email | string | Yes | 3-40 characters |
+
+#### Response
+
+```json
+{
+  "data": null,
+  "message": "OTP generated successfully"
+}
+```
+
 #### Possible Errors
-- `404` - User not found
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 404 | `{"detail": {"error": "User not found"}}` | No user with that email |
+| 400 | `{"detail": {"error": "<field>, <message>"}}` | Request validation failed |
 
 ---
 
 ### 8. Verify Password Reset
 
-**Endpoint**: `POST /auth/verify-reset-password`  
+**Endpoint**: `POST /api/auth/verify-reset-password`  
 **Auth**: None  
-**Description**: Verify OTP and set new password
+**Status**: `200 OK`  
+**Description**: Verify the reset OTP and set a new password.
 
 #### Request Body
 
@@ -274,9 +354,31 @@ All 60+ supported language codes (see full enum reference at end).
 }
 ```
 
+##### Request Fields (`UserVerifyResetPasswordSchema`)
+
+| Field | Type | Required | Constraints |
+|-------|------|----------|-------------|
+| email | string | Yes | 3-40 characters |
+| otp | integer | Yes | 6 digits |
+| password | string | Yes | 8-20 characters |
+
+#### Response
+
+```json
+{
+  "data": null,
+  "message": "Password reseted successfully"
+}
+```
+
 #### Possible Errors
-- `400` - OTP is expired or invalid
-- `404` - User not found
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 400 | `{"detail": {"error": "OTP is expired"}}` | No OTP found in Redis (10 min TTL) |
+| 400 | `{"detail": {"error": "Invalid OTP"}}` | OTP does not match |
+| 404 | `{"detail": {"error": "User not found"}}` | No user with that email |
+| 400 | `{"detail": {"error": "<field>, <message>"}}` | Request validation failed |
 
 ---
 
@@ -286,8 +388,9 @@ All 60+ supported language codes (see full enum reference at end).
 
 ### 1. Get Current User
 
-**Endpoint**: `GET /users/me`  
-**Auth**: [PROTECTED] Requires access token  
+**Endpoint**: `GET /api/users/me`  
+**Auth**: [PROTECTED] — `Authorization: Bearer <access_token>` header **or** `access_token` cookie  
+**Status**: `200 OK`  
 **Description**: Get the authenticated user's profile information
 
 #### Response
@@ -319,7 +422,15 @@ All 60+ supported language codes (see full enum reference at end).
 | role | `admin`, `user`, `guest` | User permissions level |
 
 #### Possible Errors
-- `401` - Invalid or expired authentication token
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 400 | `{"detail": {"error": "Missing authentication credentials"}}` | No access token supplied |
+| 400 | `{"detail": {"error": "Invalid authentication scheme"}}` | `Authorization` header is not `Bearer` |
+| 401 | `{"detail": {"error": "Access token expired"}}` | Expired access token |
+| 401 | `{"detail": {"error": "Invalid access token"}}` | Malformed access token |
+| 401 | `{"detail": {"error": "User not found"}}` | Token user no longer exists |
+| 500 | `{"detail": {"error": "Error while validating access token"}}` | Unexpected auth failure |
 
 ---
 
@@ -394,16 +505,17 @@ All 60+ supported language codes (see full enum reference at end).
 
 ### 1. Discover Content
 
-**Endpoint**: `GET /title/discover`  
+**Endpoint**: `GET /api/title/discover`  
 **Auth**: None  
-**Description**: Discover movies or TV shows (cached for 3 days)
+**Status**: `200 OK`  
+**Description**: Discover movies or TV shows (cached for 3 days in Redis)
 
 #### Query Parameters
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| discover_type | string | `popular` | Discovery type |
-| feature_type | string | `movie` | Content type |
+| discover_type | string (enum) | `popular` | Discovery type — `popular` or `latest` |
+| feature_type | string (enum) | `movie` | Content type — `movie` or `tvshow` |
 | language_code | string | `all` | Filter by language |
 
 ##### Enum Values
@@ -460,7 +572,11 @@ All 60+ supported language codes (see full enum reference at end).
 - `language_code=en`: English content only
 
 #### Possible Errors
-- `503` - OpenSubtitles API unavailable
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 503 | `{"detail": {"error": "Upstream Service Down"}}` | OpenSubtitles API unavailable |
+| 400 | `{"detail": {"error": "<field>, <message>"}}` | Invalid enum value in query parameters |
 
 ---
 
@@ -692,16 +808,17 @@ GET /title/search?query=matrix&year=1999&type=movie
 
 ### 1. List User Chats
 
-**Endpoint**: `GET /chat`  
-**Auth**: [PROTECTED] Requires access token  
-**Description**: List user's chat sessions with pagination
+**Endpoint**: `GET /api/chat`  
+**Auth**: [PROTECTED] — `Authorization: Bearer <access_token>` header **or** `access_token` cookie  
+**Status**: `200 OK`  
+**Description**: List user's chat sessions with keyset pagination (cached for 3 days in Redis)
 
 #### Query Parameters
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| after_uid | UUID | - | Last chat UID for pagination |
-| after_date | float | - | Unix timestamp for pagination |
+| after_uid | UUID \| null | - | Last chat UID for pagination |
+| after_date | float \| null | - | Unix timestamp of the last `updated_at` |
 | limit | integer | 20 | Number of chats per page (1-50) |
 
 #### Response
@@ -734,39 +851,68 @@ GET /title/search?query=matrix&year=1999&type=movie
 **When `after_uid` and `after_date` are provided:** Returns chats after that cursor (keyset pagination)
 
 #### Possible Errors
-- `400` - Invalid parameter values
-- `401` - Invalid or expired authentication token
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 400 | `{"detail": {"error": "<field>, <message>"}}` | Invalid `limit`, `after_uid` or `after_date` |
+| 400 | `{"detail": {"error": "Missing authentication credentials"}}` | No access token supplied |
+| 400 | `{"detail": {"error": "Invalid authentication scheme"}}` | `Authorization` header is not `Bearer` |
+| 401 | `{"detail": {"error": "Access token expired"}}` | Expired access token |
+| 401 | `{"detail": {"error": "Invalid access token"}}` | Malformed access token |
+| 401 | `{"detail": {"error": "User not found"}}` | Token user no longer exists |
+| 500 | `{"detail": {"error": "Error while validating access token"}}` | Unexpected auth failure |
 
 ---
 
 ### 2. Create New Chat Session
 
-**Endpoint**: `POST /chat`  
-**Auth**: [PROTECTED] Requires access token  
-**Description**: Create a new chat session
+**Endpoint**: `POST /api/chat`  
+**Auth**: [PROTECTED] — `Authorization: Bearer <access_token>` header **or** `access_token` cookie  
+**Status**: `307 Temporary Redirect`  
+**Description**: Create a new chat session and redirect to its message endpoint. The message text (truncated to 70 chars) becomes the chat title.
 
 #### Request Body
 
 ```json
 {
   "message_uid": "550e8400-e29b-41d4-a716-446655440000",
-  "content": "This is my first message"
+  "content": "This is my first message",
+  "translation_id": null
 }
 ```
 
+##### Request Fields (`ChatMessageSchema`)
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| message_uid | UUID | Yes | Client-provided message ID |
+| content | string | Yes | First message text; whitespace-only is rejected |
+| translation_id | integer \| null | No | Optional linked translation ID; default `null` |
+
 #### Response
 
-**HTTP 303 See Other** redirect to: `/api/chat/{uid}/message`
+HTTP `307 Temporary Redirect` with `Location: /api/chat/{uid}/message`.
 
 #### Possible Errors
-- `400` - Message content is empty
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 400 | `{"detail": {"error": "Message cannot be empty"}}` | `content` is empty or whitespace |
+| 400 | `{"detail": {"error": "<field>, <message>"}}` | Request validation failed (e.g. invalid `message_uid` UUID) |
+| 400 | `{"detail": {"error": "Missing authentication credentials"}}` | No access token supplied |
+| 400 | `{"detail": {"error": "Invalid authentication scheme"}}` | `Authorization` header is not `Bearer` |
+| 401 | `{"detail": {"error": "Access token expired"}}` | Expired access token |
+| 401 | `{"detail": {"error": "Invalid access token"}}` | Malformed access token |
+| 401 | `{"detail": {"error": "User not found"}}` | Token user no longer exists |
+| 500 | `{"detail": {"error": "Error while validating access token"}}` | Unexpected auth failure |
 
 ---
 
 ### 3. Delete Chat Session
 
-**Endpoint**: `DELETE /chat/{uid}`  
-**Auth**: [PROTECTED] Requires access token  
+**Endpoint**: `DELETE /api/chat/{uid}`  
+**Auth**: [PROTECTED] — `Authorization: Bearer <access_token>` header **or** `access_token` cookie  
+**Status**: `200 OK`  
 **Description**: Delete a chat session and all its messages
 
 #### Path Parameters
@@ -775,17 +921,36 @@ GET /title/search?query=matrix&year=1999&type=movie
 |-----------|------|----------|-------------|
 | uid | UUID | Yes | Chat session ID to delete |
 
+#### Response
+
+```json
+{
+  "data": null,
+  "message": "Chat deleted successfully"
+}
+```
+
 #### Possible Errors
-- `400` - Chat not found
-- `401` - Invalid or expired authentication token
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 400 | `{"detail": {"error": "Chat not found"}}` | No chat with that UID for the current user |
+| 400 | `{"detail": {"error": "<field>, <message>"}}` | Invalid `uid` UUID |
+| 400 | `{"detail": {"error": "Missing authentication credentials"}}` | No access token supplied |
+| 400 | `{"detail": {"error": "Invalid authentication scheme"}}` | `Authorization` header is not `Bearer` |
+| 401 | `{"detail": {"error": "Access token expired"}}` | Expired access token |
+| 401 | `{"detail": {"error": "Invalid access token"}}` | Malformed access token |
+| 401 | `{"detail": {"error": "User not found"}}` | Token user no longer exists |
+| 500 | `{"detail": {"error": "Error while validating access token"}}` | Unexpected auth failure |
 
 ---
 
 ### 4. Get Chat Messages
 
-**Endpoint**: `GET /chat/{uid}/message`  
-**Auth**: [PROTECTED] Requires access token  
-**Description**: Get messages for a specific chat session
+**Endpoint**: `GET /api/chat/{uid}/message`  
+**Auth**: [PROTECTED] — `Authorization: Bearer <access_token>` header **or** `access_token` cookie  
+**Status**: `200 OK`  
+**Description**: Get messages for a specific chat session, newest first, with keyset pagination
 
 #### Path Parameters
 
@@ -797,19 +962,71 @@ GET /title/search?query=matrix&year=1999&type=movie
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| after_uid | integer | - | Last message ID for pagination |
-| after_date | float | - | Unix timestamp for pagination |
+| after_uid | integer \| null | - | Last message ID for pagination |
+| after_date | float \| null | - | Unix timestamp of the last `created_at` |
 | limit | integer | 10 | Number of messages per page (1-50) |
 
+#### Response
+
+```json
+{
+  "data": {
+    "items": [
+      {
+        "id": 1,
+        "message_uid": "550e8400-e29b-41d4-a716-446655440001",
+        "chat_uid": "550e8400-e29b-41d4-a716-446655440000",
+        "role": "user",
+        "status": "success",
+        "user_id": 123,
+        "content": "What does 'hello' mean in Spanish?",
+        "translation_id": null,
+        "created_at": "2024-01-01T00:00:00Z",
+        "updated_at": "2024-01-01T00:00:00Z"
+      }
+    ],
+    "has_more": false,
+    "after_uid": 1,
+    "after_date": 1704067200.0
+  },
+  "message": "Request successful"
+}
+```
+
+##### Response Fields (`ChatMessageResponseSchema`)
+
+| Field | Type | Description |
+|-------|------|-------------|
+| id | integer | Message ID (used as `after_uid` cursor) |
+| message_uid | UUID | Client-provided message ID |
+| chat_uid | UUID | Parent chat session ID |
+| role | string | `user` or `assistant` |
+| status | string | `loading`, `cached`, `success` or `error` |
+| user_id | integer \| null | Sender user ID (null for assistant) |
+| content | string | Message text |
+| translation_id | integer \| null | Optional linked translation ID |
+| created_at | datetime | Creation timestamp |
+| updated_at | datetime | Last update timestamp |
+
 #### Possible Errors
-- `401` - Invalid or expired authentication token
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 400 | `{"detail": {"error": "<field>, <message>"}}` | Invalid `uid`, `limit`, `after_uid` or `after_date` |
+| 400 | `{"detail": {"error": "Missing authentication credentials"}}` | No access token supplied |
+| 400 | `{"detail": {"error": "Invalid authentication scheme"}}` | `Authorization` header is not `Bearer` |
+| 401 | `{"detail": {"error": "Access token expired"}}` | Expired access token |
+| 401 | `{"detail": {"error": "Invalid access token"}}` | Malformed access token |
+| 401 | `{"detail": {"error": "User not found"}}` | Token user no longer exists |
+| 500 | `{"detail": {"error": "Error while validating access token"}}` | Unexpected auth failure |
 
 ---
 
 ### 5. Chat with AI (Streaming)
 
-**Endpoint**: `POST /chat/{uid}/message`  
-**Auth**: [PROTECTED] Requires access token  
+**Endpoint**: `POST /api/chat/{uid}/message`  
+**Auth**: [PROTECTED] — `Authorization: Bearer <access_token>` header **or** `access_token` cookie; also requires an **active subscription** and remaining chat quota  
+**Status**: `200 OK` (streaming)  
 **Description**: Send message to AI chat and receive streaming response
 
 #### Path Parameters
@@ -823,9 +1040,18 @@ GET /title/search?query=matrix&year=1999&type=movie
 ```json
 {
   "message_uid": "550e8400-e29b-41d4-a716-446655440000",
-  "content": "What does 'hello' mean in Spanish?"
+  "content": "What does 'hello' mean in Spanish?",
+  "translation_id": null
 }
 ```
+
+##### Request Fields (`ChatMessageSchema`)
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| message_uid | UUID | Yes | Client-provided message ID (idempotency key) |
+| content | string | Yes | User message text |
+| translation_id | integer \| null | No | Optional linked translation ID; default `null` |
 
 #### Response
 
@@ -869,8 +1095,7 @@ The endpoint supports idempotency via `message_uid`. If the same `message_uid` i
 - Response is cached for 12 hours
 
 **When plan has insufficient quota:**
-- Stream returns error message
-- HTTP 400 error
+- Request is rejected with HTTP `403` before streaming starts (see Possible Errors)
 
 #### Background Tasks
 
@@ -881,27 +1106,52 @@ After message processing:
 
 #### Possible Errors
 
-**Stream Errors:**
+**Validation / auth errors** (standard `{"detail": {"error": "<message>"}}` body):
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 400 | `{"detail": {"error": "<field>, <message>"}}` | Invalid `uid` UUID or request body |
+| 400 | `{"detail": {"error": "Missing authentication credentials"}}` | No access token supplied |
+| 400 | `{"detail": {"error": "Invalid authentication scheme"}}` | `Authorization` header is not `Bearer` |
+| 401 | `{"detail": {"error": "Access token expired"}}` | Expired access token |
+| 401 | `{"detail": {"error": "Invalid access token"}}` | Malformed access token |
+| 401 | `{"detail": {"error": "User not found"}}` | Token user no longer exists |
+| 403 | `{"detail": {"error": "An active subscription is required"}}` | No active subscription |
+| 403 | `{"detail": {"error": "Chat qouta used, please upgrade your plan"}}` | Chat quota exhausted (message verbatim from code) |
+| 500 | `{"detail": {"error": "Error while validating access token"}}` | Unexpected auth failure |
+
+**Stream Errors:** delivered inside the SSE stream (not as an HTTP error):
 ```
 data: {"message_uid":"...","content":"Sorry, I encountered an error processing your request.","status":"error"}
 ```
 
-**Authentication Errors:**
-- `401` - Invalid or expired authentication token
-
-**Business Logic Errors:**
-- `400` - Plan has insufficient feature quota
-
 ---
 
-# Feature Module (`/feature`)
+# Feature Module
+
+> **Important:** The `feature` router has **no prefix**. All endpoints are mounted directly under `/api` (e.g. `/api/feature`, `/api/plan`) — not under `/api/feature/...`.
+
+#### Common errors (all Feature endpoints)
+
+Every Feature endpoint requires an access token and the `admin` role. A non-admin caller receives **400** (not 403):
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 400 | `{"detail": {"error": "Invalid route"}}` | Caller is not an admin |
+| 400 | `{"detail": {"error": "Missing authentication credentials"}}` | No access token supplied |
+| 400 | `{"detail": {"error": "Invalid authentication scheme"}}` | `Authorization` header is not `Bearer` |
+| 401 | `{"detail": {"error": "Access token expired"}}` | Expired access token |
+| 401 | `{"detail": {"error": "Invalid access token"}}` | Malformed access token |
+| 401 | `{"detail": {"error": "User not found"}}` | Token user no longer exists |
+| 500 | `{"detail": {"error": "Error while validating access token"}}` | Unexpected auth failure |
 
 ## Endpoints
 
 ### 1. List Features (Admin Only)
 
-**Endpoint**: `GET /feature/feature`  
-**Auth**: [PROTECTED] Requires `admin` role  
+**Endpoint**: `GET /api/feature`  
+**Auth**: [PROTECTED] Requires `admin` role — `Authorization: Bearer <access_token>` header **or** `access_token` cookie  
+**Status**: `200 OK`  
 **Description**: List all registered features
 
 #### Response
@@ -941,18 +1191,17 @@ data: {"message_uid":"...","content":"Sorry, I encountered an error processing y
 | `tokens` | Number of tokens |
 | `characters` | Number of characters |
 
-**CORRECTION**: The `unit` field accepts: `request`, `tokens`, or `characters`
-
 #### Possible Errors
-- `401` - Invalid or expired authentication token
-- `403` - User is not an admin
+
+See [Common errors](#common-errors-all-feature-endpoints). No endpoint-specific errors.
 
 ---
 
 ### 2. Register Feature (Admin Only)
 
-**Endpoint**: `POST /feature/feature`  
-**Auth**: [PROTECTED] Requires `admin` role  
+**Endpoint**: `POST /api/feature`  
+**Auth**: [PROTECTED] Requires `admin` role — `Authorization: Bearer <access_token>` header **or** `access_token` cookie  
+**Status**: `201 Created`  
 **Description**: Register a new feature
 
 #### Request Body
@@ -966,16 +1215,14 @@ data: {"message_uid":"...","content":"Sorry, I encountered an error processing y
 }
 ```
 
-##### Request Fields
+##### Request Fields (`FeatureSchema`)
 
 | Field | Type | Required | Description | Constraints |
 |-------|------|----------|-------------|-------------|
 | name | string | Yes | Feature name | Max 100 characters |
 | description | string | Yes | Feature description | Max 255 characters |
-| quantity | integer | Yes | Feature quantity | Positive integer |
-| unit | string | Yes | Usage unit | `request`, `tokens`, or `characters` |
-
-**CORRECTION**: The `unit` field accepts: `request`, `tokens`, or `characters`
+| quantity | integer | Yes | Feature quantity | Any integer (no positivity constraint in code) |
+| unit | string (enum) | Yes | Usage unit | `request`, `tokens`, or `characters` |
 
 #### Response
 
@@ -994,41 +1241,72 @@ data: {"message_uid":"...","content":"Sorry, I encountered an error processing y
 ```
 
 #### Possible Errors
-- `400` - Validation error
-- `401` - Invalid or expired authentication token
-- `403` - User is not an admin
+
+See [Common errors](#common-errors-all-feature-endpoints).
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 400 | `{"detail": {"error": "<field>, <message>"}}` | Request validation failed (e.g. missing required field, over-length `name`) |
 
 ---
 
 ### 3. List Plans
 
-**Endpoint**: `GET /feature/plan`  
-**Auth**: [PROTECTED] Requires `admin` role  
-**Description**: List all plans with their features
+**Endpoint**: `GET /api/plan`  
+**Auth**: [PROTECTED] Requires `admin` role — `Authorization: Bearer <access_token>` header **or** `access_token` cookie  
+**Status**: `200 OK`  
+**Description**: List all plans (with their features available via endpoint 7)
 
 #### Query Parameters
 
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
-| status | string | `active` | Plan status filter |
+| status | string (enum) | `active` | Plan status filter |
 
 ##### Enum Values: `status`
 
 | Value | Description |
 |-------|-------------|
 | `active` | Active plans |
-| `discountinued` | Discontinued plans |
+| `discountinued` | Discontinued plans (spelling as in code) |
+
+#### Response
+
+```json
+{
+  "data": [
+    {
+      "id": 1,
+      "author_id": 1,
+      "name": "Pro Plan",
+      "price_amount": 999.0,
+      "benefit": "All features included",
+      "status": "active",
+      "plan_billing_type": "monthly",
+      "price_currency": "INR",
+      "created_at": "2024-01-01T00:00:00Z",
+      "updated_at": "2024-01-01T00:00:00Z"
+    }
+  ],
+  "message": "Fetched plans successfully"
+}
+```
 
 #### Possible Errors
-- `401` - Invalid or expired authentication token
-- `403` - User is not an admin
+
+See [Common errors](#common-errors-all-feature-endpoints).
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 400 | `{"detail": {"error": "status, <message>"}}` | Invalid `status` enum value |
 
 ---
 
 ### 4. Create New Plan (Admin Only)
 
-**Endpoint**: `POST /feature/plan`  
-**Auth**: [PROTECTED] Requires `admin` role  
+**Endpoint**: `POST /api/plan`  
+**Auth**: [PROTECTED] Requires `admin` role — `Authorization: Bearer <access_token>` header **or** `access_token` cookie  
+**Status**: `201 Created`  
 **Description**: Create a new subscription plan
 
 #### Request Body
@@ -1043,6 +1321,16 @@ data: {"message_uid":"...","content":"Sorry, I encountered an error processing y
 }
 ```
 
+##### Request Fields (`PlansSchema`)
+
+| Field | Type | Required | Constraints |
+|-------|------|----------|-------------|
+| name | string | Yes | 3-50 characters |
+| price_amount | float | Yes | — |
+| benefit | string | Yes | 3-300 characters |
+| status | string (enum) | Yes | `active` or `discountinued` |
+| plan_billing_type | string (enum) | Yes | `monthly` or `yearly` |
+
 ##### Enum Values: `plan_billing_type`
 
 | Value | Description |
@@ -1050,17 +1338,25 @@ data: {"message_uid":"...","content":"Sorry, I encountered an error processing y
 | `monthly` | Monthly billing |
 | `yearly` | Yearly billing |
 
+#### Response
+
+Same shape as endpoint 3 (single object instead of a list), with `"message": "Plans added successfully"`.
+
 #### Possible Errors
-- `400` - Validation error
-- `401` - Invalid or expired authentication token
-- `403` - User is not an admin
+
+See [Common errors](#common-errors-all-feature-endpoints).
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 400 | `{"detail": {"error": "<field>, <message>"}}` | Request validation failed |
 
 ---
 
 ### 5. Edit Plan (Admin Only)
 
-**Endpoint**: `PATCH /feature/plan`  
-**Auth**: [PROTECTED] Requires `admin` role  
+**Endpoint**: `PATCH /api/plan`  
+**Auth**: [PROTECTED] Requires `admin` role — `Authorization: Bearer <access_token>` header **or** `access_token` cookie  
+**Status**: `201 Created`  
 **Description**: Update an existing plan
 
 #### Request Body
@@ -1074,19 +1370,42 @@ data: {"message_uid":"...","content":"Sorry, I encountered an error processing y
 }
 ```
 
-**Note**: At least one field must be provided.
+##### Request Fields (`EditPlansSchema`)
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| id | integer | Yes | Plan ID to update |
+| price_amount | float \| null | No | New price (`0.0` is accepted) |
+| benefit | string \| null | No | New benefit text |
+| status | string (enum) \| null | No | `active` or `discountinued` |
+
+**Note**: At least one of `price_amount`, `benefit`, or `status` must be provided.
+
+#### Response
+
+```json
+{
+  "data": null,
+  "message": "Plans updated successfully"
+}
+```
 
 #### Possible Errors
-- `400` - Validation error (no fields provided)
-- `401` - Invalid or expired authentication token
-- `403` - User is not an admin
+
+See [Common errors](#common-errors-all-feature-endpoints).
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 400 | `{"detail": {"error": "Plan not found"}}` | No plan with that ID |
+| 400 | `{"detail": {"error": "<field>, <message>"}}` | No update field provided, or validation failed |
 
 ---
 
 ### 6. Delete Plan (Admin Only)
 
-**Endpoint**: `DELETE /feature/plan/{plan_id}`  
-**Auth**: [PROTECTED] Requires `admin` role  
+**Endpoint**: `DELETE /api/plan/{plan_id}`  
+**Auth**: [PROTECTED] Requires `admin` role — `Authorization: Bearer <access_token>` header **or** `access_token` cookie  
+**Status**: `200 OK`  
 **Description**: Delete a plan (only if not used by subscriptions)
 
 #### Path Parameters
@@ -1097,17 +1416,31 @@ data: {"message_uid":"...","content":"Sorry, I encountered an error processing y
 
 **Note**: Plan can only be deleted if no subscriptions reference it.
 
+#### Response
+
+```json
+{
+  "data": null,
+  "message": "Plans deleted successfully"
+}
+```
+
 #### Possible Errors
-- `401` - Invalid or expired authentication token
-- `403` - User is not an admin
-- `404` - Plan not found
+
+See [Common errors](#common-errors-all-feature-endpoints).
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 404 | `{"detail": {"error": "Plan not found"}}` | No plan with that ID |
+| 400 | `{"detail": {"error": "<field>, <message>"}}` | Invalid `plan_id` path parameter |
 
 ---
 
 ### 7. List Plan Features
 
-**Endpoint**: `GET /feature/plan/feature`  
-**Auth**: [PROTECTED] Requires `admin` role  
+**Endpoint**: `GET /api/plan/feature`  
+**Auth**: [PROTECTED] Requires `admin` role — `Authorization: Bearer <access_token>` header **or** `access_token` cookie  
+**Status**: `200 OK`  
 **Description**: List all plans with their associated features
 
 #### Query Parameters
@@ -1158,18 +1491,26 @@ data: {"message_uid":"...","content":"Sorry, I encountered an error processing y
 
 **Notes:**
 - Returns grouped data with features per plan
-- Supports optional status and billing type filters
+- `update_at` (as spelled in the schema) holds the plan's last-update timestamp
+
+> **Known issue:** Supplying `plan_status` or `billing_type` currently raises a `500` — the handler calls `.filter()` on an already-executed SQLAlchemy `Result`. Omit both parameters until fixed.
 
 #### Possible Errors
-- `401` - Invalid or expired authentication token
-- `403` - User is not an admin
+
+See [Common errors](#common-errors-all-feature-endpoints).
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 400 | `{"detail": {"error": "<field>, <message>"}}` | Invalid `plan_status` or `billing_type` enum value |
+| 500 | Internal server error | Either filter parameter is supplied (see known issue above) |
 
 ---
 
 ### 8. Register Plan Feature (Admin Only)
 
-**Endpoint**: `POST /feature/plan/feature`  
-**Auth**: [PROTECTED] Requires `admin` role  
+**Endpoint**: `POST /api/plan/feature`  
+**Auth**: [PROTECTED] Requires `admin` role — `Authorization: Bearer <access_token>` header **or** `access_token` cookie  
+**Status**: `201 Created`  
 **Description**: Add a feature to a plan
 
 #### Request Body
@@ -1198,15 +1539,20 @@ data: {"message_uid":"...","content":"Sorry, I encountered an error processing y
 ```
 
 #### Possible Errors
-- `401` - Invalid or expired authentication token
-- `403` - User is not an admin
+
+See [Common errors](#common-errors-all-feature-endpoints).
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 400 | `{"detail": {"error": "<field>, <message>"}}` | Request validation failed |
 
 ---
 
 ### 9. Delete Plan Feature (Admin Only)
 
-**Endpoint**: `DELETE /feature/plan/feature/{plan_feature_id}`  
-**Auth**: [PROTECTED] Requires `admin` role  
+**Endpoint**: `DELETE /api/plan/feature/{plan_feature_id}`  
+**Auth**: [PROTECTED] Requires `admin` role — `Authorization: Bearer <access_token>` header **or** `access_token` cookie  
+**Status**: `201 Created` (as declared in code)  
 **Description**: Remove a feature from a plan
 
 #### Path Parameters
@@ -1215,10 +1561,23 @@ data: {"message_uid":"...","content":"Sorry, I encountered an error processing y
 |-----------|------|----------|-------------|
 | plan_feature_id | integer | Yes | Plan-feature mapping ID |
 
+#### Response
+
+```json
+{
+  "data": null,
+  "message": "Feature removed from plan feature successfully"
+}
+```
+
 #### Possible Errors
-- `401` - Invalid or expired authentication token
-- `403` - User is not an admin
-- `404` - Plan feature not found
+
+See [Common errors](#common-errors-all-feature-endpoints).
+
+| Status | Response body | Cause |
+|--------|---------------|-------|
+| 404 | `{"detail": {"error": "Plan feature not found"}}` | No mapping with that ID |
+| 400 | `{"detail": {"error": "<field>, <message>"}}` | Invalid `plan_feature_id` path parameter |
 
 ---
 
@@ -1228,8 +1587,9 @@ data: {"message_uid":"...","content":"Sorry, I encountered an error processing y
 
 ### 1. Get Pricing Information
 
-**Endpoint**: `GET /billing/pricing`  
+**Endpoint**: `GET /api/billing/pricing`  
 **Auth**: None  
+**Status**: `200 OK`  
 **Description**: Get pricing information for all active plans
 
 #### Response
@@ -1264,6 +1624,11 @@ data: {"message_uid":"...","content":"Sorry, I encountered an error processing y
 - Returns only active plans
 - Grouped with features for each plan
 - No authentication required
+- This is the one endpoint that returns a **bare array**, not a `SuccessSchema` envelope
+
+#### Possible Errors
+
+No application-specific errors are defined for this endpoint.
 
 ---
 
@@ -1355,8 +1720,11 @@ data: {"message_uid":"...","content":"Sorry, I encountered an error processing y
 ### ChatRoleType
 - `user`, `assistant`
 
-### ChatMessageStatus
+### ChatMessageStatus (database model)
 - `pending`, `failed`, `success`
+
+### ChatStreamingStatus (SSE stream / `ChatMessageResponseSchema.status`)
+- `loading`, `cached`, `success`, `error`
 
 ### QueryMatchType
 - `start`, `word`, `exact`
@@ -1393,7 +1761,7 @@ curl -X GET http://localhost:8000/api/users/me \
 ### 4. Refresh Token
 ```bash
 curl -X POST http://localhost:8000/api/auth/refresh-token \
-  -H "Authorization: Bearer <refresh_token>"
+  -H "X-Refresh-Token: Bearer <refresh_token>"
 ```
 
 ## Chat Flow Example
