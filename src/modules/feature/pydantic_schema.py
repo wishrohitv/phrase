@@ -10,7 +10,6 @@ class FeatureSchema(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     name: str = Field(max_length=100)
     description: str = Field(max_length=255)
-    quantity: int
     unit: FeatureUnit
 
 
@@ -44,7 +43,7 @@ class EditPlansSchema(BaseModel):
 
     @model_validator(mode="after")
     def check_at_least_one_field(self) -> Self:
-        # Fixed: using 'is None' so a price of 0.0 is accepted validly
+        # Check if at least one field is provided for update
         if self.price_amount is None and self.benefit is None and self.status is None:
             raise ValueError(
                 "You must provide at least 'price_amount', 'benefit', or 'status' to update."
@@ -59,6 +58,25 @@ class PlanFeatureSchema(BaseModel):
     usage_limit: int
 
 
+class PlanFeatureUpdateSchema(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    plan_id: int | None = None
+    feature_id: int | None = None
+    usage_limit: int | None = None
+
+    @model_validator(mode="after")
+    def check_at_least_one_field(self) -> Self:
+        if (
+            self.plan_id is None
+            and self.feature_id is None
+            and self.usage_limit is None
+        ):
+            raise ValueError(
+                "You must provide at least 'plan_id', 'feature_id', or 'usage_limit' to update."
+            )
+        return self
+
+
 class PlanFeatureResponseSchema(PlanFeatureSchema):
     id: int
     created_at: datetime
@@ -66,6 +84,7 @@ class PlanFeatureResponseSchema(PlanFeatureSchema):
 
 class PlanFeatureForPlanFeatureResponseSchema(FeatureResponseSchema):
     plan_feature_id: int
+    usage_limit: int
 
 
 class PlanFeaturePlanFeatureResponseSchema(BaseModel):

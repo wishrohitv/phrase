@@ -1,6 +1,5 @@
 """
 This route is for app's service and to manage feature
-
 """
 
 import logging
@@ -23,6 +22,7 @@ from .pydantic_schema import (
     PlanFeaturePlanFeatureResponseSchema,
     PlanFeatureResponseSchema,
     PlanFeatureSchema,
+    PlanFeatureUpdateSchema,
     PlanProviderResponseSchema,
     PlanProviderSchema,
     PlansResponseSchema,
@@ -45,6 +45,9 @@ async def get_feature(
     """
     Feature route which lists all registered application's feature
     The feature going to be consumed by users
+
+    Returns:
+        - SuccessSchema[list[FeatureResponseSchema]]:
     """
     if session_user.role != UserRole.ADMIN:
         raise BadRequestException("Invalid route")
@@ -57,7 +60,7 @@ async def get_feature(
 
 @feature.post(
     "/feature",
-    response_model=SuccessSchema[FeatureSchema],
+    response_model=SuccessSchema[FeatureResponseSchema],
     status_code=201,
 )
 async def register_feature(
@@ -78,13 +81,12 @@ async def register_feature(
     new_feature = Feature(
         name=feature_data.name,
         description=feature_data.description,
-        quantity=feature_data.quantity,
         unit=feature_data.unit,
     )
     db.add(new_feature)
     await db.commit()
     await db.refresh(new_feature)
-    return SuccessSchema(data=FeatureSchema.model_validate(new_feature))
+    return SuccessSchema(data=FeatureResponseSchema.model_validate(new_feature))
 
 
 @feature.get(
@@ -123,6 +125,13 @@ async def new_plan(
     db: AsyncSession = Depends(get_db),  # noqa: B008
     session_user: Users = Depends(auth_middleware),  # noqa: B008
 ):
+    """
+    Register new plan by admin
+    Args:
+        - plans_data(PlansSchema): name(str), price_amount(int), benefit(str), status(Enum), plan_billing_type(Enum)
+    Returns:
+        - SuccessSchema[PlansResponseSchema]:
+    """
     if session_user.role != UserRole.ADMIN:
         raise BadRequestException("Invalid route")
     new_plan = Plans(
@@ -148,6 +157,14 @@ async def edit_plan(
     db: AsyncSession = Depends(get_db),  # noqa: B008
     session_user: Users = Depends(auth_middleware),  # noqa: B008
 ):
+    """
+    Edit plan details such as price_amount, benefit, status
+
+    Args:
+        - plans_data(EditPlansSchema): id(int), price_amount(int), benefit(str), status(Enum)
+    Returns:
+        - SuccessSchema
+    """
     if session_user.role != UserRole.ADMIN:
         raise BadRequestException("Invalid route")
 
@@ -208,11 +225,18 @@ async def get_plan_feature(
     db: AsyncSession = Depends(get_db),  # noqa: B008
     session_user: Users = Depends(auth_middleware),  # noqa: B008
 ):
+    """
+    List all plan feature with plan details
+    Args:
+        - plan_status(Enum): filter by plan status
+        - billing_type(Enum): filter by billing type
+    Returns:
+        - SuccessSchema[list[PlanFeaturePlanFeatureResponseSchema]]:
+    """
+
     if session_user.role != UserRole.ADMIN:
         raise BadRequestException("Invalid route")
-    # process_data.delay(
-    #     2, 4
-    # )  # push task to the redis queue without blocking main thread
+
     stmt = (
         select(PlanFeature, Plans, Feature)
         .join(Plans, Plans.id == PlanFeature.plan_id)
@@ -258,14 +282,14 @@ async def get_plan_feature(
                 "id": _feature.id,
                 "name": _feature.name,
                 "description": _feature.description,
-                "quantity": _feature.quantity,
                 "unit": _feature.unit,
+                "usage_limit": _planfeature.usage_limit,
                 "created_at": _feature.created_at,
             }
         )
 
     # Convert the dictionary values into a final list
-    results = [
+    results: list[PlanFeaturePlanFeatureResponseSchema] = [
         PlanFeaturePlanFeatureResponseSchema.model_validate(result)
         for result in grouped_data.values()
     ]
@@ -283,8 +307,26 @@ async def register_plan_feature(
     db: AsyncSession = Depends(get_db),  # noqa: B008
     session_user: Users = Depends(auth_middleware),  # noqa: B008
 ):
+    """
+    Register  feature to plan and allocate usage limit
+    NOTE: One feature can be added multiple times to different plans with different usage limit
+    Args:
+        - plan_feature_data(PlanFeatureSchema): plan_id(int), feature_id(int), usage_limit(int)
+    Returns:
+        - SuccessSchema[PlanFeatureResponseSchema]:
+    """
     if session_user.role != UserRole.ADMIN:
         raise BadRequestException("Invalid route")
+
+    plan_feature = await db.scalar(
+        select(PlanFeature).filter_by(
+            plan_id=plan_feature_data.plan_id,
+            feature_id=plan_feature_data.feature_id,
+        )
+    )
+    if plan_feature:
+        raise BadRequestException("Feature already added to plan")
+
     new_plan_feature = PlanFeature(
         plan_id=plan_feature_data.plan_id,
         feature_id=plan_feature_data.feature_id,
@@ -298,16 +340,64 @@ async def register_plan_feature(
     )
 
 
+@feature.patch(
+    "/plan/feature/{plan_feature_id}",
+    response_model=SuccessSchema[PlanFeatureResponseSchema],
+    status_code=200,
+)
+async def update_plan_feature(
+    plan_feature_id: int,
+    plan_feature_data: PlanFeatureUpdateSchema,
+    db: AsyncSession = Depends(get_db),  # noqa: B008
+    session_user: Users = Depends(auth_middleware),  # noqa: B008
+):
+    """
+    Update registered feature from PlanFeatures such as plan_id, feature_id, usage_limit
+    Args:
+        - plan_feature_id(int): PlanFeature id
+    Returns:
+        - SuccessSchema[None]:
+    """
+    if session_user.role != UserRole.ADMIN:
+        raise BadRequestException("Invalid route")
+    plan_feature = await db.scalar(select(PlanFeature).filter_by(id=plan_feature_id))
+
+    if not plan_feature:
+        raise NotFoundException("Planfeature not found")
+
+    if plan_feature_data.usage_limit is not None:
+        plan_feature.usage_limit = plan_feature_data.usage_limit
+    if plan_feature_data.plan_id is not None:
+        plan_feature.plan_id = plan_feature_data.plan_id
+    if plan_feature_data.feature_id is not None:
+        plan_feature.feature_id = plan_feature_data.feature_id
+
+    await db.commit()
+    await db.refresh(plan_feature)
+    return SuccessSchema(
+        data=PlanFeatureResponseSchema.model_validate(plan_feature),
+        message="Value update successfully",
+    )
+
+
 @feature.delete(
     "/plan/feature/{plan_feature_id}",
     response_model=SuccessSchema[None],
-    status_code=201,
+    status_code=200,
 )
 async def delete_plan_feature(
     plan_feature_id: int,
     db: AsyncSession = Depends(get_db),  # noqa: B008
     session_user: Users = Depends(auth_middleware),  # noqa: B008
 ):
+    """
+    Delete registered feature from PlanFeatures
+    NOTE: This route only removes feature from plan, does not delete feature from Feature table
+    Args:
+        - plan_feature_id(int): PlanFeature id
+    Returns:
+        - SuccessSchema[None]:
+    """
     if session_user.role != UserRole.ADMIN:
         raise BadRequestException("Invalid route")
     plan_feature = await db.scalar(select(PlanFeature).filter_by(id=plan_feature_id))
@@ -332,15 +422,23 @@ async def plan_provider(
     db: AsyncSession = Depends(get_db),  # noqa: B008
     session_user: Users = Depends(auth_middleware),  # noqa: B008
 ):
+    """
+    Validate and store product_id from provider to plans
+    Args:
+        - plan_provider_data(PlanProviderSchema): provider(Enum), plan_id(int), product_id(str)
+    Returns:
+        - SuccessSchema[PlanProviderResponseSchema]:
+    """
+
     if session_user.role != UserRole.ADMIN:
         raise BadRequestException("Invalid route")
-    print(plan_provider_data.dict(), "test")
+
     plan = await db.scalar(select(Plans).filter_by(id=plan_provider_data.plan_id))
 
     if not plan:
         raise NotFoundException("Plan not found")
 
-    # TODO: before storing validate plan(product) from provider to ensure admin has entered correct product_id
+    # TODO: before storing, validate plan(product) from provider to ensure admin has entered correct product_id
 
     existing_provider_product = await db.scalar(
         select(ProviderProduct).filter_by(
