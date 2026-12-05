@@ -9,12 +9,10 @@ def encode_cursor(article_id: int, created_at: datetime) -> str:
 
     Uses base64 encoding to hide implementation details.
     """
-    cursor_data = {
-        "id": article_id,
-        "created_at": created_at.isoformat()
-    }
+    cursor_data = {"id": article_id, "created_at": created_at.isoformat()}
     json_str = json.dumps(cursor_data)
     return base64.urlsafe_b64encode(json_str.encode()).decode()
+
 
 def decode_cursor(cursor: str) -> dict:
     """
