@@ -21,7 +21,7 @@ class FeatureResponseSchema(FeatureSchema):
 class PlansSchema(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     name: str = Field(min_length=3, max_length=50)
-    price_amount: float
+    amount: float
     benefit: str = Field(min_length=3, max_length=300)
     status: PlansStatus
     plan_billing_type: PlansBillingType
@@ -30,7 +30,7 @@ class PlansSchema(BaseModel):
 class PlansResponseSchema(PlansSchema):
     id: int
     author_id: int
-    price_currency: str
+    currency: str
     created_at: datetime
     updated_at: datetime
 
@@ -83,7 +83,7 @@ class PlanFeatureResponseSchema(PlanFeatureSchema):
 
 
 class PlanFeatureForPlanFeatureResponseSchema(FeatureResponseSchema):
-    plan_feature_id: int
+    plan_feature_id: int | None = None
     usage_limit: int
 
 
@@ -93,7 +93,8 @@ class PlanFeaturePlanFeatureResponseSchema(BaseModel):
     plan_id: int
     author_id: int
     name: str
-    price_amount: float
+    amount: float
+    currency: str
     benefit: str | None = None
     status: PlansStatus
     plan_billing_type: PlansBillingType
